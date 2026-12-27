@@ -1,10 +1,10 @@
 name: Xcode - Build
 
-on: 
+on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs: 
+    inputs:
       release__nightly:
         description: Create a nightly release
         type: boolean
@@ -14,14 +14,17 @@ jobs:
   build:
     name: Build using xcodebuild command
     runs-on: xcode-27
+    timeout-minutes: 90
     env:
       scheme: LiveContainer
       archive_path: archive
+      SIDESTORE_COMMIT: 6c257acf15ef95a47759aaf4ff73819d5305d03a
     outputs:
       scheme: ${{ steps.scheme.outputs.scheme }}
       archive_path: ${{ env.archive_path }}
       artifact: ${{ env.scheme }}.ipa
       artifact2: ${{ env.scheme }}+SideStore.ipa
+      artifact3: SideStore.ipa
     steps:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -30,6 +33,20 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Install build dependencies
+        run: brew install ldid wget
+      - name: Build patched SideStore
+        run: |
+          SRC_DIR="$RUNNER_TEMP/SideStore-src"
+          rm -rf "$SRC_DIR"
+          git clone https://github.com/LiveContainer/SideStore "$SRC_DIR"
+          git -C "$SRC_DIR" checkout "$SIDESTORE_COMMIT"
+          git -C "$SRC_DIR" submodule update --init --recursive
+          git -C "$SRC_DIR" apply "$GITHUB_WORKSPACE/patches/SideStore.patch"
+          git -C "$SRC_DIR/Dependencies/SideSign" apply "$GITHUB_WORKSPACE/patches/SideSign.patch"
+          swift test --package-path "$SRC_DIR/Dependencies/SideSign"
+          make -C "$SRC_DIR" build fakesign ipa
+          cp "$SRC_DIR/SideStore.ipa" "$GITHUB_WORKSPACE/SideStore.ipa"
       - name: Set Scheme
         id: scheme
         run: |
@@ -66,21 +83,29 @@ jobs:
         with:
           name: ${{ env.archive_path }}.xcarchive.tar
           path: ${{ env.archive_path }}.xcarchive.tar
-      - name: Create IPA
+      - name: Create IPA with patched SideStore
+        env:
+          SIDESTORE_IPA_PATH: ${{ github.workspace }}/SideStore.ipa
         run: |
           sh .github/build_github.sh
-
-      - name: Upload a Build Artifact
+          unzip -p "${scheme}+SideStore.ipa" 'Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore' > "$RUNNER_TEMP/packed_sidestore"
+          grep -aq 'SignInFailover' "$RUNNER_TEMP/packed_sidestore"
+          rm -f "$RUNNER_TEMP/packed_sidestore"
+      - name: Upload LiveContainer
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.scheme }}.ipa
           path: ${{ env.scheme }}.ipa
-      
       - name: Upload LiveContainer+SideStore
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.scheme }}+SideStore.ipa
           path: ${{ env.scheme }}+SideStore.ipa
+      - name: Upload patched SideStore
+        uses: actions/upload-artifact@v7
+        with:
+          name: SideStore.ipa
+          path: SideStore.ipa
 
   release__nightly:
     name: Nightly Release
@@ -94,51 +119,37 @@ jobs:
       cancel-in-progress: true
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-      - name: Download a Build Artifact
+      - name: Download LiveContainer
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.artifact }}
-      - name: Download a Build Artifact2
+      - name: Download LiveContainer+SideStore
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.artifact2 }}
-      - name: Get Commit Info
-        id: commit_info
+      - name: Download patched SideStore
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact3 }}
+      - name: Generate SHA-256 checksums
         run: |
-          COMMIT_SHA=$(git rev-parse HEAD)
-          COMMIT_MSG=$(git log -1 --pretty=%s)
-          echo "COMMIT_SHA=$COMMIT_SHA" >> $GITHUB_ENV
-          echo "COMMIT_MSG=$COMMIT_MSG" >> $GITHUB_ENV
-      - name: Update AltStore source
-        id: update_source
+          sha256sum "${{ needs.build.outputs.artifact }}" "${{ needs.build.outputs.artifact2 }}" "${{ needs.build.outputs.artifact3 }}" | tee SHA256SUMS.txt
+      - name: Publish Nightly Release
+        uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NIGHTLY_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
-          commit_sha: ${{ env.COMMIT_SHA }}
-          commit_msg: ${{ env.COMMIT_MSG }}
-        run: |
-          python .github/update_json.py
-      - name: Nightly Release
-        uses: andelf/nightly-release@5834076edc55cc05975561c9722043f072ac5c26
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with: 
+        with:
+          tag_name: nightly
+          name: "LiveContainer + SideStore (Sign-In Fix)"
           body: |
             **Commit:** [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
             **Message:** ${{ github.event.head_commit.message }}
-            
-            This is a nightly release [created automatically with GitHub Actions workflow](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}).
+
+            Includes SideStore Apple ID sign-in patches (`-20970` / `-29004` / `503`) from `patches/` built against `LiveContainer/SideStore` @ `6c257acf15ef95a47759aaf4ff73819d5305d03a`.
+
+            Built automatically via [GitHub Actions](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}).
           files: |
             ${{ needs.build.outputs.artifact }}
             ${{ needs.build.outputs.artifact2 }}
-            .github/apps_nightly.json
-      - name: Update apps.json in Release 1.0
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: "1.0"
-          files: |
-            .github/apps_ss_lc.json
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            ${{ needs.build.outputs.artifact3 }}
+            SHA256SUMS.txt
