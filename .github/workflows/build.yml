@@ -44,6 +44,7 @@ jobs:
           git -C "$SRC_DIR" submodule update --init --recursive
           git -C "$SRC_DIR" apply "$GITHUB_WORKSPACE/patches/SideStore.patch"
           git -C "$SRC_DIR/Dependencies/SideSign" apply "$GITHUB_WORKSPACE/patches/SideSign.patch"
+          git -C "$SRC_DIR" apply "$GITHUB_WORKSPACE/patches/SideStore-zh.patch"
           swift test --package-path "$SRC_DIR/Dependencies/SideSign"
           make -C "$SRC_DIR" build fakesign ipa
           cp "$SRC_DIR/SideStore.ipa" "$GITHUB_WORKSPACE/SideStore.ipa"
@@ -140,12 +141,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: nightly
-          name: "LiveContainer + SideStore (Sign-In Fix)"
+          name: "LiveContainer + SideStore (Sign-In Fix + 中文)"
           body: |
             **Commit:** [${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
             **Message:** ${{ github.event.head_commit.message }}
 
-            Includes SideStore Apple ID sign-in patches (`-20970` / `-29004` / `503`) from `patches/` built against `LiveContainer/SideStore` @ `6c257acf15ef95a47759aaf4ff73819d5305d03a`.
+            Includes SideStore Apple ID sign-in patches (`-20970` / `-29004` / `503`) and full Simplified Chinese localization (`LiveContainer` + bundled `SideStore`) built against `LiveContainer/SideStore` @ `6c257acf15ef95a47759aaf4ff73819d5305d03a`.
 
             Built automatically via [GitHub Actions](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}).
           files: |

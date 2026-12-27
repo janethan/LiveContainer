@@ -166,7 +166,7 @@ extension LCUtils {
         case .ADP:
             return "ADP"
         default:
-            return "Unknown Store"
+            return "lc.common.unknownStore".loc
         }
     }
     
